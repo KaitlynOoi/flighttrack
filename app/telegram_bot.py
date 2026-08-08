@@ -28,6 +28,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "Track a flight:\n"
         "/track FROM TO DEPART_DATE PRICE\n"
         "/track FROM TO DEPART_DATE RETURN_DATE PRICE\n"
+        "Add by:YYYY-MM-DD to stop tracking after a deadline, e.g. if you "
+        "want to buy before October for a November flight:\n"
+        "/track SFO NRT 2026-11-01 800 by:2026-10-01\n"
         "(dates as YYYY-MM-DD, airports as 3-letter codes, e.g. JFK LAX)\n\n"
         "/list - see what you're tracking\n"
         "/stop ID - stop tracking a flight\n\n"
@@ -40,8 +43,22 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def track(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    args = context.args
-    usage = "Usage: /track FROM TO DEPART_DATE [RETURN_DATE] PRICE  (e.g. /track JFK LAX 2026-11-20 350)"
+    args = list(context.args)
+    usage = (
+        "Usage: /track FROM TO DEPART_DATE [RETURN_DATE] PRICE [by:BUY_BY_DATE]  "
+        "(e.g. /track JFK LAX 2026-11-20 350 by:2026-10-01)"
+    )
+
+    buy_by_date = None
+    by_tokens = [a for a in args if a.lower().startswith("by:")]
+    if by_tokens:
+        args.remove(by_tokens[0])
+        try:
+            buy_by_date = _parse_date(by_tokens[0][3:])
+        except ValueError:
+            await update.message.reply_text(f"Couldn't parse the by: date. {usage}")
+            return
+
     if len(args) not in (4, 5):
         await update.message.reply_text(usage)
         return
@@ -59,12 +76,21 @@ async def track(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.message.reply_text(f"Couldn't parse that. {usage}")
         return
 
+    if buy_by_date and buy_by_date >= depart_date:
+        await update.message.reply_text("by: date should be before the departure date.")
+        return
+
     user = db.get_or_create_user(update.effective_chat.id, auth.new_token)
-    flight_id = db.add_tracked_flight(user["id"], from_airport, to_airport, depart_date, return_date, price)
-    await update.message.reply_text(
+    flight_id = db.add_tracked_flight(
+        user["id"], from_airport, to_airport, depart_date, return_date, price, buy_by_date
+    )
+    reply = (
         f"Tracking #{flight_id}: {from_airport} -> {to_airport} on {depart_date}, "
         f"alert below ${price:.0f}. First check within {config.CHECK_INTERVAL_MINUTES} minutes."
     )
+    if buy_by_date:
+        reply += f" Stops tracking after {buy_by_date} if no alert has fired."
+    await update.message.reply_text(reply)
 
 
 async def list_flights(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -80,7 +106,10 @@ async def list_flights(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         trip = f"{f['from_airport']} -> {f['to_airport']} on {f['depart_date']}"
         if f["return_date"]:
             trip += f" (return {f['return_date']})"
-        lines.append(f"#{f['id']} [{status}] {trip}, threshold ${float(f['threshold_price']):.0f}")
+        line = f"#{f['id']} [{status}] {trip}, threshold ${float(f['threshold_price']):.0f}"
+        if f["buy_by_date"]:
+            line += f", by {f['buy_by_date']}"
+        lines.append(line)
     await update.message.reply_text("\n".join(lines))
 
 

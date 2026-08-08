@@ -59,13 +59,14 @@ def add_tracked_flight(
     depart_date: date,
     return_date: date | None,
     threshold_price: float,
+    buy_by_date: date | None = None,
 ) -> int:
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """INSERT INTO tracked_flights
-                   (user_id, from_airport, to_airport, depart_date, return_date, threshold_price)
-               VALUES (%s, %s, %s, %s, %s, %s) RETURNING id""",
-            (user_id, from_airport, to_airport, depart_date, return_date, threshold_price),
+                   (user_id, from_airport, to_airport, depart_date, return_date, threshold_price, buy_by_date)
+               VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+            (user_id, from_airport, to_airport, depart_date, return_date, threshold_price, buy_by_date),
         )
         return cur.fetchone()["id"]
 
@@ -74,7 +75,7 @@ def list_tracked_flights(user_id: int) -> list[dict]:
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """SELECT id, from_airport, to_airport, depart_date, return_date,
-                      threshold_price, active, last_checked_at
+                      threshold_price, buy_by_date, active, last_checked_at
                FROM tracked_flights
                WHERE user_id = %s
                ORDER BY created_at DESC""",
@@ -94,7 +95,8 @@ def stop_tracking(user_id: int, flight_id: int) -> bool:
 
 
 def due_flights(interval_minutes: int) -> list[dict]:
-    """Active flights never checked, or last checked more than the interval ago."""
+    """Active flights never checked, or last checked more than the interval ago.
+    Excludes flights past their buy-by deadline - expire_flights() retires those."""
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """SELECT tf.id, tf.from_airport, tf.to_airport, tf.depart_date,
@@ -102,9 +104,26 @@ def due_flights(interval_minutes: int) -> list[dict]:
                FROM tracked_flights tf
                JOIN users u ON u.id = tf.user_id
                WHERE tf.active = TRUE
+                 AND (tf.buy_by_date IS NULL OR tf.buy_by_date >= CURRENT_DATE)
                  AND (tf.last_checked_at IS NULL
                       OR tf.last_checked_at < now() - (%s || ' minutes')::interval)""",
             (interval_minutes,),
+        )
+        return cur.fetchall()
+
+
+def expire_flights() -> list[dict]:
+    """Deactivate active flights whose buy-by deadline has passed; returns the
+    ones just stopped so the caller can notify their owner."""
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """UPDATE tracked_flights tf SET active = FALSE
+               FROM users u
+               WHERE tf.user_id = u.id
+                 AND tf.active = TRUE
+                 AND tf.buy_by_date IS NOT NULL
+                 AND tf.buy_by_date < CURRENT_DATE
+               RETURNING tf.id, tf.from_airport, tf.to_airport, tf.depart_date, u.telegram_chat_id"""
         )
         return cur.fetchall()
 

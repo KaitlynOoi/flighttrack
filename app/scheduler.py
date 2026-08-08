@@ -50,6 +50,16 @@ def run_forever() -> None:
     log.info("scheduler starting, checking every %s minutes", config.CHECK_INTERVAL_MINUTES)
     while True:
         try:
+            for flight in db.expire_flights():
+                text = (
+                    f"Buy-by date passed for #{flight['id']}: {flight['from_airport']} -> "
+                    f"{flight['to_airport']} on {flight['depart_date']}. Stopped tracking."
+                )
+                try:
+                    notify.send_telegram_message(flight["telegram_chat_id"], text)
+                except Exception:
+                    log.exception("failed to send expiry notice for flight %s", flight["id"])
+
             due = db.due_flights(config.CHECK_INTERVAL_MINUTES)
             log.info("%d flight(s) due", len(due))
             for flight in due:

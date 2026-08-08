@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS tracked_flights (
     depart_date      DATE NOT NULL,
     return_date      DATE,
     threshold_price  NUMERIC NOT NULL,
+    buy_by_date      DATE,
     active           BOOLEAN NOT NULL DEFAULT TRUE,
     last_checked_at  TIMESTAMPTZ,
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now()

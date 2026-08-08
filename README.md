@@ -26,8 +26,10 @@ scraper that runs on a schedule.
    `blocked`) so scraper failures don't get silently swallowed.
 3. `app/telegram_bot.py` is how people join. DMing the bot `/start` creates
    their account and hands back a personal MCP connector URL (with their
-   token baked in). `/track FROM TO YYYY-MM-DD [RETURN_DATE] PRICE` adds a
-   flight to watch.
+   token baked in). `/track FROM TO YYYY-MM-DD [RETURN_DATE] PRICE [by:YYYY-MM-DD]`
+   adds a flight to watch. The optional `by:` date is a decision deadline -
+   tracking auto-stops after it even if the price never dropped, useful when
+   you want to buy well before the flight itself.
 4. `app/mcp_server.py` is a remote MCP server (Streamable HTTP transport).
    Each friend's connector URL is unique
    (`https://yourhost/mcp?token=THEIR_TOKEN`) so their tracked flights and

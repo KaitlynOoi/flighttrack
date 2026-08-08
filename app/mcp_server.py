@@ -63,18 +63,27 @@ def track_flight(
     threshold_price: float,
     ctx: Context,
     return_date: str | None = None,
+    buy_by_date: str | None = None,
 ) -> str:
     """Start tracking a flight. Dates as YYYY-MM-DD, airports as 3-letter
     IATA codes. Alerts fire the first time the price is at or below
-    threshold_price."""
+    threshold_price. If buy_by_date is set, tracking automatically stops
+    after that date even if no alert has fired - useful for setting a
+    decision deadline well before the flight itself."""
     user = _authed_user(ctx)
     d = datetime.strptime(depart_date, "%Y-%m-%d").date()
     r = datetime.strptime(return_date, "%Y-%m-%d").date() if return_date else None
-    flight_id = db.add_tracked_flight(user["id"], from_airport.upper(), to_airport.upper(), d, r, threshold_price)
-    return (
+    b = datetime.strptime(buy_by_date, "%Y-%m-%d").date() if buy_by_date else None
+    if b and b >= d:
+        raise ValueError("buy_by_date must be before depart_date.")
+    flight_id = db.add_tracked_flight(user["id"], from_airport.upper(), to_airport.upper(), d, r, threshold_price, b)
+    reply = (
         f"Tracking #{flight_id}: {from_airport.upper()} -> {to_airport.upper()} "
         f"on {depart_date}, alert at or below ${threshold_price:.0f}."
     )
+    if b:
+        reply += f" Stops tracking after {buy_by_date} if no alert has fired."
+    return reply
 
 
 @server.tool()
@@ -90,7 +99,10 @@ def list_my_flights(ctx: Context) -> str:
         trip = f"{f['from_airport']} -> {f['to_airport']} on {f['depart_date']}"
         if f["return_date"]:
             trip += f" (return {f['return_date']})"
-        lines.append(f"#{f['id']} [{status}] {trip}, threshold ${float(f['threshold_price']):.0f}")
+        line = f"#{f['id']} [{status}] {trip}, threshold ${float(f['threshold_price']):.0f}"
+        if f["buy_by_date"]:
+            line += f", by {f['buy_by_date']}"
+        lines.append(line)
     return "\n".join(lines)
 
 
