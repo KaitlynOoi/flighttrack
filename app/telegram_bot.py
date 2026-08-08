@@ -1,19 +1,33 @@
 """The onboarding and alert-delivery surface. DM the bot /start to get an
-account and a personal MCP connector URL; /track to watch a flight.
+account and a personal MCP connector URL; /track to watch a flight - either
+as a one-liner for quick use, or as a guided conversation if you send it
+with no arguments.
 
 Run as its own process: `python -m app.telegram_bot`
 """
 
+import asyncio
+import calendar
 import logging
 from datetime import date, datetime
 
 from telegram import Update
-from telegram.ext import Application, CommandHandler, ContextTypes
+from telegram.ext import (
+    Application,
+    CommandHandler,
+    ContextTypes,
+    ConversationHandler,
+    MessageHandler,
+    filters,
+)
 
-from . import auth, config, db
+from . import auth, config, db, insights, scraper
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("bot")
+
+ROUTE, THRESHOLD, BUYBY = range(3)
+_MONTH_NUMBERS = {name.lower(): i for i, name in enumerate(calendar.month_name) if name}
 
 
 def _parse_date(s: str) -> date:
@@ -26,12 +40,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(
         "You're set up.\n\n"
         "Track a flight:\n"
-        "/track FROM TO DEPART_DATE PRICE\n"
-        "/track FROM TO DEPART_DATE RETURN_DATE PRICE\n"
-        "Add by:YYYY-MM-DD to stop tracking after a deadline, e.g. if you "
-        "want to buy before October for a November flight:\n"
-        "/track SFO NRT 2026-11-01 800 by:2026-10-01\n"
-        "(dates as YYYY-MM-DD, airports as 3-letter codes, e.g. JFK LAX)\n\n"
+        "/track - walks you through it step by step, showing today's price first\n"
+        "/track FROM TO DEPART_DATE [RETURN_DATE] PRICE [by:YYYY-MM-DD] - one-liner "
+        "for quick use, by: sets an optional buy-by deadline\n\n"
         "/list - see what you're tracking\n"
         "/stop ID - stop tracking a flight\n\n"
         "To ask Claude about your flights directly, add this as a custom "
@@ -42,8 +53,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     )
 
 
-async def track(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    args = list(context.args)
+async def _track_from_args(update: Update, args: list[str]) -> None:
     usage = (
         "Usage: /track FROM TO DEPART_DATE [RETURN_DATE] PRICE [by:BUY_BY_DATE]  "
         "(e.g. /track JFK LAX 2026-11-20 350 by:2026-10-01)"
@@ -93,6 +103,167 @@ async def track(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(reply)
 
 
+async def track(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if context.args:
+        await _track_from_args(update, list(context.args))
+        return ConversationHandler.END
+
+    await update.effective_message.reply_text(
+        "Let's set up a flight to track.\n"
+        "Send: FROM TO DEPART_DATE [RETURN_DATE]\n"
+        "(3-letter airport codes, dates as YYYY-MM-DD)\n"
+        "e.g. SFO NRT 2026-11-01 2026-11-10\n\n"
+        "/cancel anytime to stop."
+    )
+    return ROUTE
+
+
+async def route_step(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    parts = update.effective_message.text.split()
+    if len(parts) not in (3, 4):
+        await update.effective_message.reply_text(
+            "Send FROM TO DEPART_DATE [RETURN_DATE], e.g. SFO NRT 2026-11-01. /cancel to stop."
+        )
+        return ROUTE
+
+    try:
+        from_airport, to_airport = parts[0].upper(), parts[1].upper()
+        depart_date = _parse_date(parts[2])
+        return_date = _parse_date(parts[3]) if len(parts) == 4 else None
+    except ValueError:
+        await update.effective_message.reply_text(
+            "Couldn't parse those dates (use YYYY-MM-DD). /cancel to stop."
+        )
+        return ROUTE
+
+    route = {
+        "from_airport": from_airport,
+        "to_airport": to_airport,
+        "depart_date": depart_date,
+        "return_date": return_date,
+        "scraped_price": None,
+    }
+    context.user_data["route"] = route
+
+    await update.effective_message.reply_text("Searching current prices, one sec...")
+    try:
+        result = await asyncio.to_thread(
+            scraper.search, from_airport, to_airport, depart_date, return_date, config.SCRAPE_PROXY_URL
+        )
+    except Exception:
+        log.exception("live search failed for %s->%s", from_airport, to_airport)
+        await update.effective_message.reply_text(
+            "Something went wrong searching that route. I can still track it - "
+            "what's your alert threshold? Reply with a number, or /cancel to stop."
+        )
+        return THRESHOLD
+
+    if result.status != "ok" or not result.cheapest:
+        await update.effective_message.reply_text(
+            f"Couldn't get a live price right now ({result.status}). I can still track it - "
+            "what's your alert threshold? Reply with a number, or /cancel to stop."
+        )
+        return THRESHOLD
+
+    cheapest = result.cheapest
+    route["scraped_price"] = cheapest.price
+    await update.effective_message.reply_text(
+        f"Current cheapest: ${cheapest.price:.0f} on {cheapest.airline}.\n\n"
+        "What's your alert threshold - tell me when the price is at or below what amount? "
+        "Reply with a number, or /cancel to stop."
+    )
+    return THRESHOLD
+
+
+async def threshold_step(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    try:
+        price = float(update.effective_message.text.strip())
+    except ValueError:
+        await update.effective_message.reply_text(
+            "That doesn't look like a number. Reply with your threshold price, or /cancel."
+        )
+        return THRESHOLD
+
+    context.user_data["threshold"] = price
+    await update.effective_message.reply_text(
+        "Any buy-by deadline? Reply with a date (YYYY-MM-DD) or a month name (e.g. \"october\"), "
+        "or 'none' if there isn't one."
+    )
+    return BUYBY
+
+
+async def buyby_step(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if "route" not in context.user_data or "threshold" not in context.user_data:
+        await update.effective_message.reply_text("Lost track of that conversation - send /track to start again.")
+        return ConversationHandler.END
+
+    text = update.effective_message.text.strip().lower()
+    route = context.user_data["route"]
+    buy_by_date = None
+
+    if text not in ("none", "skip", "no"):
+        if text in _MONTH_NUMBERS:
+            month = _MONTH_NUMBERS[text]
+            last_day = calendar.monthrange(route["depart_date"].year, month)[1]
+            buy_by_date = date(route["depart_date"].year, month, last_day)
+        else:
+            try:
+                buy_by_date = _parse_date(text)
+            except ValueError:
+                await update.effective_message.reply_text(
+                    "Couldn't parse that - use YYYY-MM-DD, a month name, or 'none'."
+                )
+                return BUYBY
+
+        if buy_by_date >= route["depart_date"]:
+            await update.effective_message.reply_text(
+                "That's on or after the departure date - pick something earlier, or 'none'."
+            )
+            return BUYBY
+
+    threshold = context.user_data["threshold"]
+    user = db.get_or_create_user(update.effective_chat.id, auth.new_token)
+    flight_id = db.add_tracked_flight(
+        user["id"],
+        route["from_airport"],
+        route["to_airport"],
+        route["depart_date"],
+        route["return_date"],
+        threshold,
+        buy_by_date,
+    )
+
+    reply = (
+        f"Tracking #{flight_id}: {route['from_airport']} -> {route['to_airport']} "
+        f"on {route['depart_date']}, alert below ${threshold:.0f}."
+    )
+    if buy_by_date:
+        reply += f" Stops tracking after {buy_by_date} if no alert has fired."
+    if route["scraped_price"] is not None:
+        reply += f"\n\n{insights.quick_advice(route['scraped_price'], threshold, [])}"
+    await update.effective_message.reply_text(reply)
+
+    context.user_data.clear()
+    return ConversationHandler.END
+
+
+async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    context.user_data.clear()
+    await update.effective_message.reply_text("Cancelled.")
+    return ConversationHandler.END
+
+
+async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    log.exception("unhandled error processing update %s", update, exc_info=context.error)
+    if isinstance(update, Update) and update.effective_message:
+        try:
+            await update.effective_message.reply_text(
+                "Something went wrong on my end - try again, or /cancel if you were mid-command."
+            )
+        except Exception:
+            log.exception("failed to notify user after handler error")
+
+
 async def list_flights(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = db.get_or_create_user(update.effective_chat.id, auth.new_token)
     flights = db.list_tracked_flights(user["id"])
@@ -131,9 +302,20 @@ async def stop(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 def build_app() -> Application:
     app = Application.builder().token(config.TELEGRAM_BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("track", track))
+    app.add_handler(
+        ConversationHandler(
+            entry_points=[CommandHandler("track", track)],
+            states={
+                ROUTE: [MessageHandler(filters.TEXT & ~filters.COMMAND, route_step)],
+                THRESHOLD: [MessageHandler(filters.TEXT & ~filters.COMMAND, threshold_step)],
+                BUYBY: [MessageHandler(filters.TEXT & ~filters.COMMAND, buyby_step)],
+            },
+            fallbacks=[CommandHandler("cancel", cancel)],
+        )
+    )
     app.add_handler(CommandHandler("list", list_flights))
     app.add_handler(CommandHandler("stop", stop))
+    app.add_error_handler(on_error)
     return app
 
 

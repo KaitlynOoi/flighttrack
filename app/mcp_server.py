@@ -11,12 +11,11 @@ reverse proxy with a real TLS cert in front of it for production - see
 README).
 """
 
-from collections import defaultdict
 from datetime import datetime
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from . import db
+from . import db, insights
 
 server = MCPServer(
     name="flighttrack",
@@ -127,28 +126,7 @@ def get_recommendation(flight_id: int, ctx: Context) -> str:
     user = _authed_user(ctx)
     _owned_flight(user, flight_id)
     history = db.price_history(flight_id, limit=1000)
-    if len(history) < 5:
-        return (
-            "Not enough price history yet for a meaningful read - check back "
-            "after a week or two of monitoring."
-        )
-
-    by_weekday: dict[str, list[float]] = defaultdict(list)
-    for h in history:
-        by_weekday[h["observed_at"].strftime("%A")].append(float(h["price"]))
-    weekday_avgs = {day: sum(prices) / len(prices) for day, prices in by_weekday.items()}
-    best_day = min(weekday_avgs, key=weekday_avgs.get)
-
-    prices = [float(h["price"]) for h in history]
-    cheapest, average = min(prices), sum(prices) / len(prices)
-
-    return (
-        f"From {len(history)} observations: cheapest seen ${cheapest:.0f}, "
-        f"average ${average:.0f}. Prices have tended lowest on {best_day}s "
-        f"(avg ${weekday_avgs[best_day]:.0f}) among the days you've checked so far. "
-        "This is drawn only from this flight's own history, so it gets more "
-        "reliable the longer it's been tracked."
-    )
+    return insights.recommendation_text(history)
 
 
 @server.tool()

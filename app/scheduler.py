@@ -8,7 +8,7 @@ Run as its own process: `python -m app.scheduler`
 import logging
 import time
 
-from . import config, db, notify, scraper
+from . import config, db, insights, notify, scraper
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("scheduler")
@@ -18,30 +18,50 @@ SPACING_SECONDS = 20  # gap between individual scrape requests in a batch
 
 
 def check_one(flight: dict) -> None:
-    result = scraper.fetch_price(
-        flight["from_airport"], flight["to_airport"], flight["depart_date"], flight["return_date"]
+    result = scraper.search(
+        flight["from_airport"],
+        flight["to_airport"],
+        flight["depart_date"],
+        flight["return_date"],
+        proxy=config.SCRAPE_PROXY_URL,
     )
-    db.record_observation(flight["id"], result.price, result.airline, result.status)
+    cheapest = result.cheapest
+    db.record_observation(
+        flight["id"],
+        cheapest.price if cheapest else None,
+        cheapest.airline if cheapest else None,
+        result.status,
+    )
     db.mark_checked(flight["id"])
 
-    if result.status != "ok":
+    if result.status != "ok" or cheapest is None:
         log.warning("scrape %s for flight %s: %s", result.status, flight["id"], result.error or "")
         return
 
-    log.info("flight %s: $%s", flight["id"], result.price)
+    log.info("flight %s: $%s", flight["id"], cheapest.price)
 
     threshold = float(flight["threshold_price"])
-    if result.price is not None and result.price <= threshold and db.should_alert(
-        flight["id"], config.ALERT_COOLDOWN_HOURS
-    ):
-        text = (
+    under_threshold = [o for o in result.offers if o.price <= threshold]
+    if under_threshold and db.should_alert(flight["id"], config.ALERT_COOLDOWN_HOURS):
+        history = db.price_history(flight["id"])
+        lines = [
             f"Price drop: {flight['from_airport']} -> {flight['to_airport']} "
-            f"on {flight['depart_date']} is now ${result.price:.0f} "
-            f"(your threshold: ${threshold:.0f}, {result.airline})."
-        )
+            f"on {flight['depart_date']} (your threshold: ${threshold:.0f}):"
+        ]
+        for offer in under_threshold[:5]:
+            line = f"${offer.price:.0f} - {offer.airline}"
+            if offer.booking_url:
+                line += f"\n{offer.booking_url}"
+            lines.append(line)
+        if len(under_threshold) > 5:
+            lines.append(f"...and {len(under_threshold) - 5} more under threshold.")
+        if result.search_url:
+            lines.append(f"All options: {result.search_url}")
+        lines.append(insights.quick_advice(cheapest.price, threshold, history))
+        text = "\n\n".join(lines)
         try:
             notify.send_telegram_message(flight["telegram_chat_id"], text)
-            db.record_alert(flight["id"], result.price)
+            db.record_alert(flight["id"], cheapest.price)
         except Exception:
             log.exception("failed to send alert for flight %s", flight["id"])
 
