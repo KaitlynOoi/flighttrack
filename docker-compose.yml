@@ -19,6 +19,8 @@ services:
     depends_on:
       - db
     command: ["python", "main.py"]
+    volumes:
+      - bot_state:/app/state
 
   mcp:
     build: .
@@ -32,3 +34,4 @@ services:
 
 volumes:
   pgdata:
+  bot_state:

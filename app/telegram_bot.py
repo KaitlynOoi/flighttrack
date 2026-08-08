@@ -18,6 +18,7 @@ from telegram.ext import (
     ContextTypes,
     ConversationHandler,
     MessageHandler,
+    PicklePersistence,
     filters,
 )
 
@@ -308,8 +309,20 @@ async def stop(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text("Stopped." if ok else "Couldn't find that flight ID under your account.")
 
 
+async def unrecognized(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Catches anything that didn't match a command or an active conversation
+    step - most commonly a reply to a /track conversation whose state was
+    lost (e.g. the bot restarted mid-conversation). Without this, such
+    messages get no reply at all, which looks like the bot is broken."""
+    await update.effective_message.reply_text(
+        "Didn't catch that. Send /track to add a flight, /list to see what "
+        "you're tracking, or /start for a refresher."
+    )
+
+
 def build_app() -> Application:
-    app = Application.builder().token(config.TELEGRAM_BOT_TOKEN).build()
+    persistence = PicklePersistence(filepath="state/bot_persistence.pickle")
+    app = Application.builder().token(config.TELEGRAM_BOT_TOKEN).persistence(persistence).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(
         ConversationHandler(
@@ -320,10 +333,14 @@ def build_app() -> Application:
                 BUYBY: [MessageHandler(filters.TEXT & ~filters.COMMAND, buyby_step)],
             },
             fallbacks=[CommandHandler("cancel", cancel)],
+            name="track_conversation",
+            persistent=True,
         )
     )
     app.add_handler(CommandHandler("list", list_flights))
     app.add_handler(CommandHandler("stop", stop))
+    # Registered last in the same group: only runs when nothing above matched.
+    app.add_handler(MessageHandler(filters.ALL, unrecognized))
     app.add_error_handler(on_error)
     return app
 
