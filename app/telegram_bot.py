@@ -158,6 +158,15 @@ async def route_step(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         )
         return THRESHOLD
 
+    if result.status == "empty":
+        del context.user_data["route"]
+        await update.effective_message.reply_text(
+            "No flights found for that route - double check the airport codes "
+            "(e.g. Penang is PEN, not PNG) and the dates, then send it again: "
+            "FROM TO DEPART_DATE [RETURN_DATE], or /cancel to stop."
+        )
+        return ROUTE
+
     if result.status != "ok" or not result.cheapest:
         await update.effective_message.reply_text(
             f"Couldn't get a live price right now ({result.status}). I can still track it - "
