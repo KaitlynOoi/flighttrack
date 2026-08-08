@@ -23,7 +23,7 @@ def _parse_date(s: str) -> date:
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = db.get_or_create_user(update.effective_chat.id, auth.new_token)
     connector_url = f"{config.PUBLIC_MCP_URL}?token={user['api_token']}"
-    await update.message.reply_text(
+    await update.effective_message.reply_text(
         "You're set up.\n\n"
         "Track a flight:\n"
         "/track FROM TO DEPART_DATE PRICE\n"
@@ -56,11 +56,11 @@ async def track(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         try:
             buy_by_date = _parse_date(by_tokens[0][3:])
         except ValueError:
-            await update.message.reply_text(f"Couldn't parse the by: date. {usage}")
+            await update.effective_message.reply_text(f"Couldn't parse the by: date. {usage}")
             return
 
     if len(args) not in (4, 5):
-        await update.message.reply_text(usage)
+        await update.effective_message.reply_text(usage)
         return
 
     try:
@@ -73,11 +73,11 @@ async def track(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             return_date = None
             price = float(args[3])
     except ValueError:
-        await update.message.reply_text(f"Couldn't parse that. {usage}")
+        await update.effective_message.reply_text(f"Couldn't parse that. {usage}")
         return
 
     if buy_by_date and buy_by_date >= depart_date:
-        await update.message.reply_text("by: date should be before the departure date.")
+        await update.effective_message.reply_text("by: date should be before the departure date.")
         return
 
     user = db.get_or_create_user(update.effective_chat.id, auth.new_token)
@@ -90,14 +90,14 @@ async def track(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     )
     if buy_by_date:
         reply += f" Stops tracking after {buy_by_date} if no alert has fired."
-    await update.message.reply_text(reply)
+    await update.effective_message.reply_text(reply)
 
 
 async def list_flights(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = db.get_or_create_user(update.effective_chat.id, auth.new_token)
     flights = db.list_tracked_flights(user["id"])
     if not flights:
-        await update.message.reply_text("Nothing tracked yet. Try /track FROM TO DEPART_DATE PRICE")
+        await update.effective_message.reply_text("Nothing tracked yet. Try /track FROM TO DEPART_DATE PRICE")
         return
 
     lines = []
@@ -110,22 +110,22 @@ async def list_flights(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         if f["buy_by_date"]:
             line += f", by {f['buy_by_date']}"
         lines.append(line)
-    await update.message.reply_text("\n".join(lines))
+    await update.effective_message.reply_text("\n".join(lines))
 
 
 async def stop(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not context.args:
-        await update.message.reply_text("Usage: /stop ID  (get the ID from /list)")
+        await update.effective_message.reply_text("Usage: /stop ID  (get the ID from /list)")
         return
     try:
         flight_id = int(context.args[0])
     except ValueError:
-        await update.message.reply_text("ID should be a number, see /list")
+        await update.effective_message.reply_text("ID should be a number, see /list")
         return
 
     user = db.get_or_create_user(update.effective_chat.id, auth.new_token)
     ok = db.stop_tracking(user["id"], flight_id)
-    await update.message.reply_text("Stopped." if ok else "Couldn't find that flight ID under your account.")
+    await update.effective_message.reply_text("Stopped." if ok else "Couldn't find that flight ID under your account.")
 
 
 def build_app() -> Application:
