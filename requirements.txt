@@ -1,0 +1,7 @@
+faster-flights>=3.7.0
+psycopg[binary]>=3.2
+python-telegram-bot>=21.0
+mcp>=2.0.0
+uvicorn>=0.30
+httpx>=0.27
+python-dotenv>=1.0
