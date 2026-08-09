@@ -5,10 +5,15 @@ all at once), and alerts on threshold hits.
 Run as its own process: `python -m app.scheduler`
 """
 
+import html
 import logging
 import time
 
 from . import config, db, insights, notify, scraper
+
+
+def _html_link(url: str, label: str) -> str:
+    return f'<a href="{html.escape(url, quote=True)}">{html.escape(label)}</a>'
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("scheduler")
@@ -45,22 +50,22 @@ def check_one(flight: dict) -> None:
     if under_threshold and db.should_alert(flight["id"], config.ALERT_COOLDOWN_HOURS):
         history = db.price_history(flight["id"])
         lines = [
-            f"Price drop: {flight['from_airport']} -> {flight['to_airport']} "
-            f"on {flight['depart_date']} (your threshold: ${threshold:.0f}):"
+            html.escape(
+                f"Price drop: {flight['from_airport']} -> {flight['to_airport']} "
+                f"on {flight['depart_date']} (your threshold: ${threshold:.0f}):"
+            )
         ]
         for offer in under_threshold[:5]:
-            line = f"${offer.price:.0f} - {offer.airline}"
-            if offer.booking_url:
-                line += f"\n{offer.booking_url}"
-            lines.append(line)
+            label = f"${offer.price:.0f} - {offer.airline}"
+            lines.append(_html_link(offer.booking_url, label) if offer.booking_url else html.escape(label))
         if len(under_threshold) > 5:
             lines.append(f"...and {len(under_threshold) - 5} more under threshold.")
         if result.search_url:
-            lines.append(f"All options: {result.search_url}")
-        lines.append(insights.quick_advice(cheapest.price, threshold, history))
+            lines.append(_html_link(result.search_url, "See all options"))
+        lines.append(html.escape(insights.quick_advice(cheapest.price, threshold, history)))
         text = "\n\n".join(lines)
         try:
-            notify.send_telegram_message(flight["telegram_chat_id"], text)
+            notify.send_telegram_message(flight["telegram_chat_id"], text, parse_mode="HTML")
             db.record_alert(flight["id"], cheapest.price)
         except Exception:
             log.exception("failed to send alert for flight %s", flight["id"])
