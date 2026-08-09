@@ -30,7 +30,7 @@ services:
       - db
     command: ["python", "-m", "app.mcp_server"]
     ports:
-      - "8000:8000"  # put a reverse proxy with TLS in front of this - see README
+      - "127.0.0.1:8000:8000"  # local only - Caddy reverse-proxies TLS from here, see README
 
 volumes:
   pgdata:
